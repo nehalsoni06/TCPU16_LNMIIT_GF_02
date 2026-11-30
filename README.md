@@ -1,42 +1,64 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+# TCPU-16 — Tiny Tapeout GF180
 
-# Tiny Tapeout Verilog Project 
+A compact 16-bit accumulator-based CPU implemented in Verilog and prepared
+for the Tiny Tapeout platform using the GF180MCU-D process.
 
-- [Read the documentation for project](docs/info.md)
+## Project
 
-## What is Tiny Tapeout?
+- **Top module:** `tt_um_nehalsoni06_tcpu16`
+- **Architecture:** 16-bit accumulator CPU
+- **ISA:** LOAD, ADD, SUB, SHL, XOR, JMP, JZ, HALT
+- **Program memory:** 8 entries
+- **Instruction width:** 8 bits
+- **Accumulator:** 16 bits
+- **PDK:** GF180MCU-D
+- **Standard-cell library:** `gf180mcu_fd_sc_mcu7t5v0`
+- **Target platform:** Tiny Tapeout
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+## Project Documentation
 
-To learn more and get started, visit https://tinytapeout.com.
+| Document | Contents |
+|---|---|
+| [Architecture](docs/README.md) | CPU architecture and theory |
+| [Project Status](docs/PROJECT_STATUS.md) | Consolidated implementation and results |
+| [Errors and Fixes](docs/ERRORS_AND_FIXES.md) | Toolchain issues and troubleshooting |
+| [Reproducibility](docs/REPRODUCIBILITY.md) | Commands, files and reproduction guide |
+| [RTL Testbench](docs/tb_toy_cpu16.md) | RTL simulation |
+| [Gate-Level Simulation](signoff/gls/README.md) | GLS setup and results |
+| [STA Report](signoff/sta/STA_summary.md) | Static timing analysis |
+| [Routed Checkpoint](signoff/routed_snapshot/README.md) | Preserved physical-design checkpoint |
 
-## Set up your Verilog project
+## Verification Status
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+- RTL testbench: PASS
+- Gate-level simulation: PASS
+- Synthesized mapped netlist: generated
+- Static timing analysis: performed
+- Physical-design routing: checkpoint preserved
+- Final GDS export: incomplete
+- Final physical signoff: incomplete
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+## Repository Structure
 
-## Enable GitHub actions to build the results page
+- `src/` — CPU RTL and configuration
+- `test/` — RTL testbench and verification documentation
+- `docs/` — architecture and project documentation
+- `signoff/` — synthesis, simulation, timing and physical artifacts
+- `signoff/routed_snapshot/` — preserved routed ODB and DEF
+- `tt/` — Tiny Tapeout support files
+- `.github/workflows/` — project automation workflows
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+## Verification Result
 
-## Resources
+The RTL and gate-level testbenches independently verify the accumulator
+result of `16'h0120` for the documented test program.
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+The lower output byte is `8'h20` and the upper output byte is `8'h01`.
 
-## What next?
+## Current Status
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+The project has passed RTL and gate-level functional verification and has
+produced a GF180-mapped netlist and preserved physical-design checkpoint.
+
+Final Magic GDS streamout and full physical signoff remain incomplete.
+See [Project Status](docs/PROJECT_STATUS.md) for details.
