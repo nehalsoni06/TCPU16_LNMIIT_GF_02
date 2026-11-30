@@ -1,5 +1,13 @@
 from typing import Any, Dict, List, Optional
 
+# Analog pins a project can request (ua[0] .. ua[MAX_ANALOG_PINS - 1]).
+MAX_ANALOG_PINS = 6
+
+# The 'tiles' value of a micro tile, which reaches a shuttle inside a container project
+MICRO_TILE_SIZE = "micro"
+# Top modules of the micro tile containers the tools generate for a shuttle
+MICRO_TILE_GROUP_PREFIX = "tt_um_microtile_group_"
+
 YAML_VERSION = 6
 
 
@@ -62,6 +70,7 @@ class ProjectInfo:
         yaml_data: Dict[str, Any],
         tile_sizes: Dict[str, str],
         require_pinout: bool = False,
+        is_micro_container: bool = False,
     ):
         errors: List[str] = []
 
@@ -123,13 +132,17 @@ class ProjectInfo:
                 "Invalid value for 'analog_pins' in 'project' section, must be an integer"
             )
             analog_pins = 0  # Set default for further validation
-        elif analog_pins < 0 or analog_pins > 6:
+        elif analog_pins < 0 or analog_pins > MAX_ANALOG_PINS:
             errors.append(
-                "Invalid value for 'analog_pins' in 'project' section, must be between 0 and 6"
+                f"Invalid value for 'analog_pins' in 'project' section, must be between 0 and {MAX_ANALOG_PINS}"
             )
             analog_pins = 0  # Set default for further validation
         self.analog_pins: int = analog_pins
         self.is_analog: bool = self.analog_pins > 0
+
+        self.is_micro: bool = project_section.get("tiles") == MICRO_TILE_SIZE
+        if self.is_micro and self.is_analog:
+            errors.append("Micro tile projects cannot have analog pins")
 
         # "uses_3v3" is the legacy name for "uses_vapwr"; still accepted for compat.
         uses_vapwr: bool = project_section.get(
@@ -167,6 +180,13 @@ class ProjectInfo:
             elif not top_module.startswith("tt_um_"):
                 errors.append(
                     "Top module must start with 'tt_um_' (e.g. tt_um_my_project)"
+                )
+            elif (
+                top_module.startswith(MICRO_TILE_GROUP_PREFIX)
+                and not is_micro_container
+            ):
+                errors.append(
+                    f"Top module must not start with '{MICRO_TILE_GROUP_PREFIX}' (reserved for micro tile containers)"
                 )
             else:
                 self.top_module = top_module

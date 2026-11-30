@@ -23,10 +23,10 @@ jobs:
 
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -75,19 +75,69 @@ jobs:
         run: python ./tt/tt_tool.py $TT_TOOL_ARGS --create-svg
       
       - name: Upload GDS logs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gds-${{ matrix.pdk }}
           path: ${{ env.PROJECT_DIR }}/runs/wokwi
 
       - name: Upload TT submission
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tt-submission-${{ matrix.pdk }}
           path: ${{ env.PROJECT_DIR }}/tt_submission
       
       - name: Upload SVG render
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: svg-render-${{ matrix.pdk }}
           path: ${{ env.PROJECT_DIR }}/gds_render.svg
+
+  micro-container:
+    strategy:
+      fail-fast: false
+      matrix:
+        pdk: [sky130A]
+
+    runs-on: ubuntu-24.04
+
+    env:
+      PDK_ROOT: /home/runner/pdk
+      # The LibreLane tt-gds-action uses for sky130A projects (shuttles pick their own)
+      LIBRELANE_VERSION: '3.0.14'
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Write the micro tile container and filler configurations
+        run: python micro_container.py prepare ${{ matrix.pdk }}
+
+      - name: Install librelane
+        run: pip install librelane==${LIBRELANE_VERSION}
+
+      - name: Harden the micro tile container and filler
+        run: |
+          for config in microtile/build/${{ matrix.pdk }}/*/src/config_merged.json; do
+            python -m librelane --docker-no-tty --dockerized --pdk-root $PDK_ROOT --pdk ${{ matrix.pdk }} --hide-progress-bar $config
+          done
+
+      - name: Check the hardened views
+        run: python micro_container.py collect ${{ matrix.pdk }}
+
+      - name: Upload the hardened views
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: micro-container-${{ matrix.pdk }}
+          path: |
+            microtile/build/${{ matrix.pdk }}/views
+            microtile/build/${{ matrix.pdk }}/*/src/runs/*/final/metrics.*
