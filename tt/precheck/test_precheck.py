@@ -1,24 +1,33 @@
 import os
+import re
 import subprocess
 import textwrap
+from pathlib import Path
 
 import klayout.db as pya
-import klayout_tools
 import pytest
+from tech_data import tech_lef
 
 import precheck
 
 PDK_ROOT = os.getenv("PDK_ROOT")
 PDK_NAME = os.getenv("PDK") or "sky130A"
-LYP_NAME = "gf180mcu" if PDK_NAME == "gf180mcuD" else PDK_NAME
-LYP_FILE = f"{PDK_ROOT}/{PDK_NAME}/libs.tech/klayout/tech/{LYP_NAME}.lyp"
-gds_layers = klayout_tools.parse_lyp_layers(LYP_FILE)
+gds_layers = precheck.load_layers(PDK_NAME)
 
 sky130A_only = pytest.mark.skipif(
     PDK_NAME != "sky130A", reason="test only valid for PDK=sky130A"
 )
 gf180mcuD_only = pytest.mark.skipif(
     PDK_NAME != "gf180mcuD", reason="test only valid for PDK=gf180mcuD"
+)
+ihp_sg13g2_only = pytest.mark.skipif(
+    PDK_NAME != "ihp-sg13g2", reason="test only valid for PDK=ihp-sg13g2"
+)
+ihp_sg13cmos5l_only = pytest.mark.skipif(
+    PDK_NAME != "ihp-sg13cmos5l", reason="test only valid for PDK=ihp-sg13cmos5l"
+)
+magic_lef_read_only = pytest.mark.skipif(
+    PDK_NAME not in tech_lef, reason=f"no Magic LEF read check for PDK={PDK_NAME}"
 )
 
 
@@ -71,6 +80,19 @@ def gds_fail_nwell_poly(tmp_path_factory: pytest.TempPathFactory):
 
 
 @pytest.fixture(scope="session")
+def gds_magic_unknown_layer(tmp_path_factory: pytest.TempPathFactory):
+    """Creates a GDS with areaid.analog, a valid sky130 layer that Magic cannot read."""
+    gds_file = tmp_path_factory.mktemp("gds") / "TEST_magic_unknown_layer.gds"
+    layout = pya.Layout()
+    top_cell = layout.create_cell("TEST_magic_unknown_layer")
+    analog_info = gds_layers["areaid.analog"]
+    analog = layout.layer(analog_info.layer, analog_info.data_type)
+    top_cell.shapes(analog).insert(pya.DBox(0, 0, 5, 5))
+    layout.write(str(gds_file))
+    return str(gds_file)
+
+
+@pytest.fixture(scope="session")
 def gds_fail_metal5_poly(tmp_path_factory: pytest.TempPathFactory):
     """Creates a GDS with drawings on layer5, should fail our precheck."""
     gds_file = tmp_path_factory.mktemp("gds") / "TEST_met5_error.gds"
@@ -80,6 +102,23 @@ def gds_fail_metal5_poly(tmp_path_factory: pytest.TempPathFactory):
     top_cell = layout.create_cell("TEST_met5_error")
     rect = pya.DBox(0, 0, 5, 5)
     top_cell.shapes(met5).insert(rect)
+    layout.write(str(gds_file))
+    return str(gds_file)
+
+
+@pytest.fixture(scope="session")
+def gds_metal4_poly(tmp_path_factory: pytest.TempPathFactory):
+    """Creates a GDS with drawings on met4: fine for a regular project, not for a micro tile."""
+    gds_file = tmp_path_factory.mktemp("gds") / "TEST_met4.gds"
+    layout = pya.Layout()
+    top_cell = layout.create_cell("TEST_met4")
+    for layer_name, rect in [
+        ("prBoundary.boundary", pya.DBox(0, 0, 70.38, 51.68)),
+        ("met4.drawing", pya.DBox(0, 0, 5, 5)),
+    ]:
+        layer_info = gds_layers[layer_name]
+        layer = layout.layer(layer_info.layer, layer_info.data_type)
+        top_cell.shapes(layer).insert(rect)
     layout.write(str(gds_file))
     return str(gds_file)
 
@@ -397,6 +436,27 @@ def verilog_lef_missing_use_ground(tmp_path_factory: pytest.TempPathFactory):
 
 
 @pytest.fixture(scope="session")
+def lef_unknown_layer(tmp_path_factory: pytest.TempPathFactory):
+    """Creates a LEF with an obstruction on a layer that Magic does not know."""
+    lef_file = tmp_path_factory.mktemp("lef") / "TEST_lef_unknown_layer.lef"
+    lef_data = """
+        VERSION 5.8 ;
+        MACRO TEST_lef_unknown_layer
+          CLASS BLOCK ;
+          ORIGIN 0 0 ;
+          SIZE 161 BY 111.52 ;
+          OBS
+            LAYER OVERLAP ;
+              RECT 0 0 161 111.52 ;
+          END
+        END TEST_lef_unknown_layer
+        END LIBRARY
+    """
+    open(lef_file, "w").write(textwrap.dedent(lef_data))
+    return str(lef_file)
+
+
+@pytest.fixture(scope="session")
 def gds_invalid_layer(tmp_path_factory: pytest.TempPathFactory):
     """Creates a GDS with a layer/datatype not defined in sky130."""
     gds_file = tmp_path_factory.mktemp("gds") / "TEST_invalid_layer.gds"
@@ -405,19 +465,6 @@ def gds_invalid_layer(tmp_path_factory: pytest.TempPathFactory):
     top_cell = layout.create_cell("TEST_invalid_layer")
     rect = pya.DBox(0, 0, 5, 5)
     top_cell.shapes(invalid_layer).insert(rect)
-    layout.write(str(gds_file))
-    return str(gds_file)
-
-
-@pytest.fixture(scope="session")
-def gds_invalid_cell_name(tmp_path_factory: pytest.TempPathFactory):
-    """Creates a GDS with a subcell having a '#' in its name."""
-    gds_file = tmp_path_factory.mktemp("gds") / "TEST_invalid_cell_name.gds"
-    layout = pya.Layout()
-    top_cell = layout.create_cell("TEST_invalid_cell_name")
-    subcell = layout.create_cell("subcell#")
-    subcell_instance = pya.CellInstArray(subcell, pya.Trans())
-    top_cell.insert(subcell_instance)
     layout.write(str(gds_file))
     return str(gds_file)
 
@@ -466,7 +513,8 @@ class SimplePort(CompoundPort):
         super().__init__(name, [PortRect(*rect_args)])
 
 
-def generate_analog_example(
+def generate_example(
+    template: str,
     tcl_file: str,
     gds_file: str,
     lef_file: str,
@@ -480,7 +528,7 @@ def generate_analog_example(
 
         tcl_append(
             f"""
-            def read ../tech/{PDK_NAME}/def/analog/tt_analog_1x2.def
+            def read ../tech/{PDK_NAME}/def/{template}.def
             cellname rename tt_um_template {toplevel}
             """
         )
@@ -527,6 +575,18 @@ def generate_analog_example(
     )
 
     assert magic.returncode == 0
+
+
+def generate_analog_example(
+    tcl_file: str,
+    gds_file: str,
+    lef_file: str,
+    toplevel: str,
+    extra_ports: list[CompoundPort],
+):
+    generate_example(
+        "analog/tt_analog_1x2", tcl_file, gds_file, lef_file, toplevel, extra_ports
+    )
 
 
 @pytest.fixture(scope="session")
@@ -656,6 +716,69 @@ def gds_lef_analog_example_3v3(tmp_path_factory: pytest.TempPathFactory):
     return str(gds_file), str(lef_file)
 
 
+def generate_micro_example(
+    tmp_path_factory: pytest.TempPathFactory, toplevel: str, ports: list[CompoundPort]
+):
+    """Creates a GDS and LEF using the micro tile template."""
+    tmp_path = tmp_path_factory.mktemp(toplevel)
+    gds_file = tmp_path / f"{toplevel}.gds"
+    lef_file = tmp_path / f"{toplevel}.lef"
+    generate_example(
+        "tt_block_micro_pg",
+        str(tmp_path / f"{toplevel}.tcl"),
+        str(gds_file),
+        str(lef_file),
+        toplevel,
+        ports,
+    )
+    return str(gds_file), str(lef_file)
+
+
+@pytest.fixture(scope="session")
+def gds_lef_micro_example(tmp_path_factory: pytest.TempPathFactory):
+    """A micro tile with horizontal met3 and vertical met2 power stripes."""
+    return generate_micro_example(
+        tmp_path_factory,
+        "TEST_micro_example",
+        [
+            CompoundPort(
+                "VDPWR",
+                [
+                    PortRect("met3", (300, 680), (6700, 780)),
+                    PortRect("met2", (300, 300), (380, 4800)),
+                ],
+            ),
+            SimplePort("VGND", "met3", (300, 1768), (6700, 1868)),
+        ],
+    )
+
+
+@pytest.fixture(scope="session")
+def gds_lef_micro_no_top_layer_port(tmp_path_factory: pytest.TempPathFactory):
+    """A micro tile whose VDPWR has no met3 port for the container to connect to."""
+    return generate_micro_example(
+        tmp_path_factory,
+        "TEST_micro_no_top_layer_port",
+        [
+            SimplePort("VDPWR", "met2", (300, 300), (380, 4800)),
+            SimplePort("VGND", "met3", (300, 1768), (6700, 1868)),
+        ],
+    )
+
+
+@pytest.fixture(scope="session")
+def gds_lef_micro_met4_port(tmp_path_factory: pytest.TempPathFactory):
+    """A micro tile with a power port on met4, which belongs to the container."""
+    return generate_micro_example(
+        tmp_path_factory,
+        "TEST_micro_met4_port",
+        [
+            SimplePort("VDPWR", "met4", (300, 680), (6700, 780)),
+            SimplePort("VGND", "met3", (300, 1768), (6700, 1868)),
+        ],
+    )
+
+
 @pytest.fixture(scope="session")
 def gds_lef_analog_pin_example(tmp_path_factory: pytest.TempPathFactory):
     """Creates a GDS and LEF using the 1x2 analog template with 2 analog pins used."""
@@ -768,6 +891,21 @@ def gds_gf180_drc_fail(tmp_path_factory: pytest.TempPathFactory):
     return str(gds_file)
 
 
+@pytest.fixture(scope="session")
+def gds_ihp_drc_fail(tmp_path_factory: pytest.TempPathFactory):
+    """Creates a GDS with a Metal1 spacing violation (rule M1.b)."""
+    gds_file = tmp_path_factory.mktemp("gds") / "TEST_ihp_drc_fail.gds"
+    layout = pya.Layout()
+    metal1_info = gds_layers["Metal1.drawing"]
+    metal1 = layout.layer(metal1_info.layer, metal1_info.data_type)
+    top_cell = layout.create_cell("TEST_ihp_drc_fail")
+    # Two wide Metal1 shapes spaced 0.1um apart, below the min spacing rule.
+    top_cell.shapes(metal1).insert(pya.DBox(0, 0, 1, 1))
+    top_cell.shapes(metal1).insert(pya.DBox(1.1, 0, 2.1, 1))
+    layout.write(str(gds_file))
+    return str(gds_file)
+
+
 # TESTS
 
 
@@ -780,6 +918,32 @@ def test_magic_drc_pass(gds_valid: str):
 def test_magic_drc_fail(gds_fail_met1_poly: str):
     with pytest.raises(precheck.PrecheckFailure):
         precheck.magic_drc(gds_fail_met1_poly, "TEST_met1_error")
+
+
+@sky130A_only
+def test_magic_drc_unknown_layer(gds_magic_unknown_layer: str):
+    with pytest.raises(precheck.PrecheckFailure, match="Unknown layer/datatype"):
+        precheck.magic_drc(gds_magic_unknown_layer, "TEST_magic_unknown_layer")
+
+
+@sky130A_only
+def test_magic_lef_read_pass(gds_lef_analog_example: tuple[str, str]):
+    _, lef_file = gds_lef_analog_example
+    precheck.magic_lef_read(lef_file)
+
+
+@magic_lef_read_only
+def test_magic_lef_read_unknown_layer(lef_unknown_layer: str):
+    with pytest.raises(
+        precheck.PrecheckFailure, match='Don\'t know how to parse layer "OVERLAP"'
+    ):
+        precheck.magic_lef_read(lef_unknown_layer)
+
+
+@magic_lef_read_only
+def test_magic_lef_read_missing_file(tmp_path: Path):
+    with pytest.raises(precheck.PrecheckFailure, match="Magic LEF read failed"):
+        precheck.magic_lef_read(str(tmp_path / "missing.lef"))
 
 
 @sky130A_only
@@ -815,6 +979,15 @@ def test_klayout_checks_fail_metal5(gds_fail_metal5_poly: str):
         precheck.PrecheckFailure, match=r"Forbidden layer met5\.drawing found in .+"
     ):
         precheck.klayout_checks(gds_fail_metal5_poly, "TEST_met5_error", PDK_NAME)
+
+
+@sky130A_only
+def test_klayout_checks_micro_fail_metal4(gds_metal4_poly: str):
+    precheck.klayout_checks(gds_metal4_poly, "TEST_met4", PDK_NAME)
+    with pytest.raises(
+        precheck.PrecheckFailure, match=r"Forbidden layer met4\.drawing found in .+"
+    ):
+        precheck.klayout_checks(gds_metal4_poly, "TEST_met4", PDK_NAME, is_micro=True)
 
 
 @sky130A_only
@@ -916,12 +1089,43 @@ def test_invalid_layer(gds_invalid_layer: str):
         precheck.layer_check(gds_invalid_layer, PDK_NAME)
 
 
-def test_invalid_cell_name(gds_invalid_cell_name: str):
+def write_gds_with_subcells(tmp_path: Path, subcell_names: list[str]) -> str:
+    gds_file = str(tmp_path / "TEST_cell_names.gds")
+    layout = pya.Layout()
+    top_cell = layout.create_cell("TEST_cell_names")
+    for name in subcell_names:
+        top_cell.insert(pya.CellInstArray(layout.create_cell(name), pya.Trans()))
+    layout.write(gds_file)
+    return gds_file
+
+
+@pytest.mark.parametrize("char", [".", "/", "#", "+"])
+def test_invalid_cell_name_char(tmp_path: Path, char: str):
+    gds_file = write_gds_with_subcells(tmp_path, [f"gc_w0{char}42"])
     with pytest.raises(
         precheck.PrecheckFailure,
-        match="Cell name subcell# contains invalid character '#'",
+        match=re.escape(f"Invalid characters in cell names: ['gc_w0{char}42']"),
     ):
-        precheck.cell_name_check(gds_invalid_cell_name)
+        precheck.cell_name_check(gds_file)
+
+
+def test_invalid_cell_names_lists_all(tmp_path: Path):
+    gds_file = write_gds_with_subcells(
+        tmp_path, ["nand_p0.64", "inv_p1.28", "inv_p0.64", "inv_ok"]
+    )
+    with pytest.raises(
+        precheck.PrecheckFailure,
+        match=re.escape("['inv_p0.64', 'inv_p1.28', 'nand_p0.64']"),
+    ):
+        precheck.cell_name_check(gds_file)
+
+
+def test_valid_cell_names(tmp_path: Path):
+    gds_file = write_gds_with_subcells(
+        tmp_path,
+        ["sky130_fd_sc_hd__inv_1", "VIA_M1M2$1", "Cell$$42", "4-to-1_analog_MUX"],
+    )
+    precheck.cell_name_check(gds_file)
 
 
 @sky130A_only
@@ -931,6 +1135,55 @@ def test_urpm_nwell_too_close(gds_urpm_nwell_too_close: str):
         match="Klayout nwell_urpm failed with 1 DRC violations",
     ):
         precheck.urpm_nwell_check(gds_urpm_nwell_too_close, "TEST_urpm_nwell_too_close")
+
+
+@sky130A_only
+@pytest.mark.parametrize("overlap", [0.1, 2.0])
+def test_hvtp_nwell_width(tmp_path, overlap: float):
+    """hvtp that overlaps an nwell by less than 0.38um fails, a wider overlap passes."""
+    gds_file = str(tmp_path / "TEST_hvtp_nwell.gds")
+    layout = pya.Layout()
+    nwell_info = gds_layers["nwell.drawing"]
+    hvtp_info = gds_layers["hvtp.drawing"]
+    top_cell = layout.create_cell("TEST_hvtp_nwell")
+    nwell = layout.layer(nwell_info.layer, nwell_info.data_type)
+    hvtp = layout.layer(hvtp_info.layer, hvtp_info.data_type)
+    top_cell.shapes(nwell).insert(pya.DBox(0, 0, 5, 5))
+    top_cell.shapes(hvtp).insert(pya.DBox(5 - overlap, 0, 10, 5))
+    layout.write(gds_file)
+    if overlap < 0.38:
+        with pytest.raises(
+            precheck.PrecheckFailure,
+            match="Klayout nwell_hvtp failed with 1 DRC violations",
+        ):
+            precheck.hvtp_nwell_check(gds_file, "TEST_hvtp_nwell")
+    else:
+        precheck.hvtp_nwell_check(gds_file, "TEST_hvtp_nwell")
+
+
+@sky130A_only
+@pytest.mark.parametrize("margin", [0.0, 0.2, 0.5, -3.0])
+def test_lvtn_nwell_enclosure(tmp_path, margin: float):
+    """lvtn closer than 0.38um to the nwell edge fails, including touching it.
+    A negative margin puts the lvtn outside the nwell, which passes."""
+    gds_file = str(tmp_path / "TEST_lvtn_nwell.gds")
+    layout = pya.Layout()
+    nwell_info = gds_layers["nwell.drawing"]
+    lvtn_info = gds_layers["lvtn.drawing"]
+    top_cell = layout.create_cell("TEST_lvtn_nwell")
+    nwell = layout.layer(nwell_info.layer, nwell_info.data_type)
+    lvtn = layout.layer(lvtn_info.layer, lvtn_info.data_type)
+    top_cell.shapes(nwell).insert(pya.DBox(0, 0, 5, 5))
+    top_cell.shapes(lvtn).insert(pya.DBox(3 - margin, 1, 5 - margin, 4))
+    layout.write(gds_file)
+    if 0 <= margin < 0.38:
+        with pytest.raises(
+            precheck.PrecheckFailure,
+            match="Klayout nwell_lvtn failed with 1 DRC violations",
+        ):
+            precheck.lvtn_nwell_check(gds_file, "TEST_lvtn_nwell")
+    else:
+        precheck.lvtn_nwell_check(gds_file, "TEST_lvtn_nwell")
 
 
 @sky130A_only
@@ -1004,6 +1257,59 @@ def test_pin_analog_compound_vgnd(gds_lef_analog_compound_vgnd: tuple[str, str])
         False,
         PDK_NAME,
     )
+
+
+MICRO_TEMPLATE_DEF = f"../tech/{PDK_NAME}/def/tt_block_micro_pg.def"
+
+
+@sky130A_only
+def test_pin_micro_example(gds_lef_micro_example: tuple[str, str]):
+    gds_file, lef_file = gds_lef_micro_example
+    precheck.pin_check(
+        gds_file,
+        lef_file,
+        MICRO_TEMPLATE_DEF,
+        "TEST_micro_example",
+        False,
+        PDK_NAME,
+        is_micro=True,
+    )
+
+
+@sky130A_only
+def test_pin_micro_no_top_layer_port(
+    gds_lef_micro_no_top_layer_port: tuple[str, str], caplog: pytest.LogCaptureFixture
+):
+    gds_file, lef_file = gds_lef_micro_no_top_layer_port
+    with pytest.raises(precheck.PrecheckFailure):
+        precheck.pin_check(
+            gds_file,
+            lef_file,
+            MICRO_TEMPLATE_DEF,
+            "TEST_micro_no_top_layer_port",
+            False,
+            PDK_NAME,
+            is_micro=True,
+        )
+    assert "Pin VDPWR has no port on met3" in caplog.text
+
+
+@sky130A_only
+def test_pin_micro_met4_port(
+    gds_lef_micro_met4_port: tuple[str, str], caplog: pytest.LogCaptureFixture
+):
+    gds_file, lef_file = gds_lef_micro_met4_port
+    with pytest.raises(precheck.PrecheckFailure):
+        precheck.pin_check(
+            gds_file,
+            lef_file,
+            MICRO_TEMPLATE_DEF,
+            "TEST_micro_met4_port",
+            False,
+            PDK_NAME,
+            is_micro=True,
+        )
+    assert "Port VDPWR has wrong layer" in caplog.text
 
 
 @sky130A_only
@@ -1150,3 +1456,21 @@ def test_antenna_fail(gds_antenna_fail: str):
         match="Klayout antenna failed with 1 DRC violations",
     ):
         precheck.klayout_gf180mcuD_antenna(gds_antenna_fail, "TEST_antenna_fail")
+
+
+@ihp_sg13g2_only
+def test_ihp_sg13g2_drc_fail(gds_ihp_drc_fail: str):
+    with pytest.raises(
+        precheck.PrecheckFailure,
+        match="Klayout sg13g2 failed with 1 DRC violations",
+    ):
+        precheck.klayout_sg13g2(gds_ihp_drc_fail)
+
+
+@ihp_sg13cmos5l_only
+def test_ihp_sg13cmos5l_drc_fail(gds_ihp_drc_fail: str):
+    with pytest.raises(
+        precheck.PrecheckFailure,
+        match="Klayout sg13cmos5l failed with 1 DRC violations",
+    ):
+        precheck.klayout_sg13cmos5l(gds_ihp_drc_fail)
